@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
+from .fonts import bundled_font_path, cached_font_path
+from .languages import normalize_whisper_language, parse_language_input
 from .project_store import ProjectStore
 
 
@@ -41,9 +43,11 @@ def bootstrap_runtime() -> None:
             current = os.environ.get("PATH", "")
             if str(candidate) not in current.split(os.pathsep):
                 os.environ["PATH"] = str(candidate) + os.pathsep + current
-    bundled_font = resource_path("ChillDuanSansVF.ttf")
-    if bundled_font.exists() and not os.getenv("OMNITRANSCRIBE_FONT_PATH"):
-        os.environ["OMNITRANSCRIBE_FONT_PATH"] = str(bundled_font)
+    if not os.getenv("OMNITRANSCRIBE_FONT_PATH"):
+        for candidate_font in (bundled_font_path(), cached_font_path()):
+            if candidate_font.exists():
+                os.environ["OMNITRANSCRIBE_FONT_PATH"] = str(candidate_font)
+                break
 
 
 def _tool(name: str) -> str:
@@ -155,6 +159,7 @@ class ResumablePipeline:
             "source_hash": project.source_hash,
             "whisper_model": project.whisper_model,
             "source_language": project.source_language,
+            "initial_prompt": project.initial_prompt or "",
             "chunk_seconds": int(chunk_seconds),
             "overlap_seconds": float(overlap_seconds),
         }
@@ -167,6 +172,11 @@ class ResumablePipeline:
                         "这个项目的转录已经开始，恢复时必须保持源语言和 Whisper 模型不变。"
                         "如需更换设置，请新建项目后重新转录。"
                     )
+            if "initial_prompt" in metadata and metadata.get("initial_prompt") != signature["initial_prompt"]:
+                raise RuntimeError(
+                    "这个项目的转录已经开始，恢复时必须保持术语提示一致。"
+                    "如需更换设置，请新建项目后重新转录。"
+                )
             units = existing_units
             overlap_seconds = float(metadata.get("overlap_seconds", overlap_seconds))
         else:
@@ -186,7 +196,7 @@ class ResumablePipeline:
 
         transcriber = AudioTranscriber(
             model_size=project.whisper_model,
-            device="auto",
+            device=project.device or "auto",
             use_cache=False,
         )
         overlap_ms = max(0, int(overlap_seconds * 1000))
@@ -217,8 +227,12 @@ class ResumablePipeline:
                     overlap_ms,
                     int(duration * 1000),
                 )
-                language_arg = None if project.source_language == "auto" else project.source_language
-                local_srt = transcriber.transcribe_audio(str(chunk_path), language=language_arg)
+                language_arg = normalize_whisper_language(project.source_language)
+                local_srt = transcriber.transcribe_audio(
+                    str(chunk_path),
+                    language=language_arg or "auto",
+                    initial_prompt=project.initial_prompt,
+                )
                 shifted = []
                 for local_index, row in enumerate(parse_srt(local_srt), 1):
                     absolute_start = extraction_start + row.start_ms
@@ -269,6 +283,11 @@ class ResumablePipeline:
         should_stop: StopCallback = None,
     ) -> Dict:
         project = self.store.get_project(project_id)
+        if parse_language_input(project.target_language, default="zh-CN") == "none":
+            raise RuntimeError(
+                "当前项目的目标语言设为「不翻译」，无需执行翻译。"
+                "请直接前往导出页选择「原文」导出，或在导入设置中更换目标语言后再翻译。"
+            )
         pending_segments = self.store.segments_needing_translation(
             project_id, include_manual=include_manual
         )
@@ -477,7 +496,6 @@ class ResumablePipeline:
             if source.suffix.lower() in VIDEO_EXTENSIONS:
                 return self.burn_subtitles_to_video(project_id, subtitle_path, font_size=font_size)
 
-            from .converter import SubtitleConverter
             from .final_video_generator import FinalVideoGenerator
 
             background = (
@@ -497,13 +515,13 @@ class ResumablePipeline:
                     check=True,
                     capture_output=True,
                 )
-            lyrics_path = SubtitleConverter().convert_file(str(subtitle_path), "lrc")
             output = exports / f"{project.name}_subtitled.mp4"
             result = FinalVideoGenerator().create_video_from_existing_files(
                 audio_path=str(audio_mp3),
-                lyrics_path=lyrics_path,
+                lyrics_path=str(subtitle_path),
                 image_path=str(background),
                 output_path=str(output),
+                font_size=font_size,
             )
             self.store.update_project(project_id, stage="exported")
             return Path(result)
@@ -545,25 +563,20 @@ class ResumablePipeline:
         *,
         font_size: int = 24,
     ) -> Path:
+        from .final_video_generator import FinalVideoGenerator
+
         project = self.store.get_project(project_id)
         source = Path(project.source_path)
         if source.suffix.lower() not in VIDEO_EXTENSIONS:
             raise RuntimeError("当前输入是音频，请在导出页提供背景图后生成 MP4")
         exports = self.store.project_dir(project_id) / "exports"
         output = exports / f"{project.name}_subtitled.mp4"
-        subtitle = Path(subtitle_path).resolve()
-        filter_path = str(subtitle).replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
-        style = f"FontSize={max(12, int(font_size))},Outline=1,Shadow=0,MarginV=24"
-        # Explicit "filename=" key: ffmpeg 8+ no longer parses a quoted
-        # positional followed by :key=value in a filter chain.
-        subprocess.run(
-            [
-                _tool("ffmpeg"), "-y", "-i", str(source),
-                "-vf", f"subtitles=filename='{filter_path}':force_style='{style}'",
-                "-c:v", "libx264", "-preset", "medium", "-crf", "20",
-                "-c:a", "aac", "-b:a", "192k", str(output),
-            ],
-            check=True,
+        FinalVideoGenerator().burn_subtitles_onto_video(
+            video_path=str(source),
+            srt_path=str(Path(subtitle_path).resolve()),
+            output_path=str(output),
+            font_size=font_size,
+            ffmpeg_bin=_tool("ffmpeg"),
         )
         self.store.update_project(project_id, stage="exported")
         return output

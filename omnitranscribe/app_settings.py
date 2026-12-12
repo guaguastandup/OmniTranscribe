@@ -23,6 +23,11 @@ API_KEY_ENV = {
     "qwen": "QWEN_API_KEY",
     "claude": "ANTHROPIC_API_KEY",
     "gpt": "OPENAI_API_KEY",
+    "custom": "TRANSLATION_API_KEY",
+}
+SETTING_ENV = {
+    "custom_translation_url": "TRANSLATION_URL",
+    "custom_translation_model": "CUSTOM_TRANSLATION_MODEL",
 }
 
 
@@ -39,6 +44,42 @@ class AppSettings:
         self.config_dir = _config_dir()
         self.config_dir.mkdir(parents=True, exist_ok=True)
         self.fallback_secret_file = self.config_dir / "secrets.json"
+        self.settings_file = self.config_dir / "settings.json"
+
+    def _read_settings(self) -> Dict[str, str]:
+        if not self.settings_file.exists():
+            return {}
+        try:
+            data = json.loads(self.settings_file.read_text(encoding="utf-8"))
+            return {str(k): str(v) for k, v in data.items() if v}
+        except Exception:
+            return {}
+
+    def _write_settings(self, data: Dict[str, str]) -> None:
+        self.settings_file.write_text(
+            json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+
+    def get_setting(self, key: str, default: str = "") -> str:
+        env_name = SETTING_ENV.get(key)
+        if env_name and os.getenv(env_name):
+            return os.getenv(env_name, "")
+        return self._read_settings().get(key, default)
+
+    def set_setting(self, key: str, value: Optional[str]) -> None:
+        cleaned = (value or "").strip()
+        data = self._read_settings()
+        if cleaned:
+            data[key] = cleaned
+        else:
+            data.pop(key, None)
+        self._write_settings(data)
+        env_name = SETTING_ENV.get(key)
+        if env_name:
+            if cleaned:
+                os.environ[env_name] = cleaned
+            else:
+                os.environ.pop(env_name, None)
 
     def _read_fallback(self) -> Dict[str, str]:
         if not self.fallback_secret_file.exists():
@@ -109,6 +150,18 @@ class AppSettings:
                 value = self.get_secret(provider)
                 if value:
                     os.environ[env_name] = value
+        settings = self._read_settings()
+        for key, env_name in SETTING_ENV.items():
+            if not os.getenv(env_name) and settings.get(key):
+                os.environ[env_name] = settings[key]
 
     def configured_providers(self) -> Dict[str, bool]:
-        return {provider: bool(self.get_secret(provider)) for provider in API_KEY_ENV}
+        result = {
+            provider: bool(self.get_secret(provider))
+            for provider in API_KEY_ENV
+            if provider != "custom"
+        }
+        result["custom"] = bool(
+            self.get_secret("custom") and self.get_setting("custom_translation_url")
+        )
+        return result

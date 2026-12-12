@@ -9,32 +9,17 @@ from typing import Dict, Optional, Tuple
 import gradio as gr
 
 from .app_settings import AppSettings
+from .languages import (
+    code_to_source_label,
+    code_to_target_label,
+    parse_language_input,
+    source_language_choices,
+    target_language_choices,
+)
 from .project_store import ProjectStore
 from .resumable_pipeline import ResumablePipeline, bootstrap_runtime
 
 
-LANGUAGE_OPTIONS = {
-    "自动检测": "auto",
-    "中文": "zh",
-    "英语": "en",
-    "日语": "ja",
-    "韩语": "ko",
-    "西班牙语": "es",
-    "法语": "fr",
-    "德语": "de",
-    "俄语": "ru",
-    "阿拉伯语": "ar",
-    "印地语": "hi",
-    "葡萄牙语": "pt",
-    "意大利语": "it",
-    "荷兰语": "nl",
-    "波兰语": "pl",
-    "土耳其语": "tr",
-    "越南语": "vi",
-    "泰语": "th",
-    "瑞典语": "sv",
-}
-CODE_TO_LANGUAGE = {value: key for key, value in LANGUAGE_OPTIONS.items()}
 TRANSLATION_MODELS = [
     ("Google Translate · 免费免配置", "google"),
     ("DeepSeek", "deepseek"),
@@ -42,7 +27,9 @@ TRANSLATION_MODELS = [
     ("Qwen", "qwen"),
     ("Claude", "claude"),
     ("OpenAI", "gpt"),
+    ("Custom · OpenAI 兼容接口", "custom"),
 ]
+DEVICE_CHOICES = ["auto", "cpu", "cuda", "mps"]
 STAGE_LABELS = {
     "imported": "已导入",
     "transcribing": "正在转录",
@@ -152,17 +139,24 @@ class ProductGUI:
         target_language: str,
         whisper_model: str,
         translation_model: str,
+        device: str = "auto",
+        initial_prompt: str = "",
     ):
         if not media_file:
             raise gr.Error("请先选择音频或视频文件")
+        src_code = parse_language_input(source_language, default="auto")
+        tgt_code = parse_language_input(target_language, default="zh-CN")
         project = self.pipeline.create_project(
             media_file,
             name=name or None,
-            source_language=LANGUAGE_OPTIONS.get(source_language, source_language),
-            target_language=LANGUAGE_OPTIONS.get(target_language, target_language),
+            source_language=src_code,
+            target_language=tgt_code,
             whisper_model=whisper_model,
             translation_model=translation_model,
+            device=device or "auto",
+            initial_prompt=(initial_prompt or "").strip() or None,
         )
+        default_subtitle_mode = "原文" if tgt_code == "none" else "双语"
         return (
             project.id,
             gr.update(choices=self._project_choices(), value=project.id),
@@ -170,22 +164,42 @@ class ProductGUI:
             self._editor_rows(project.id),
             f"已创建项目「{project.name}」。下一步可以开始转录。",
             *self._preview_updates(project.id),
+            default_subtitle_mode,
         )
 
     def load_project(self, project_id: Optional[str]):
         if not project_id:
-            return None, self._summary(None), [], "请选择一个项目", gr.update(), gr.update(), "自动检测", "中文", "base", "google"
+            return (
+                None,
+                self._summary(None),
+                [],
+                "请选择一个项目",
+                gr.update(),
+                gr.update(),
+                code_to_source_label("auto"),
+                code_to_target_label("zh-CN"),
+                "base",
+                "google",
+                "auto",
+                "",
+                "双语",
+            )
         project = self.store.get_project(project_id)
+        tgt_code = parse_language_input(project.target_language, default="zh-CN")
+        default_subtitle_mode = "原文" if tgt_code == "none" else "双语"
         return (
             project_id,
             self._summary(project_id),
             self._editor_rows(project_id),
             f"已打开「{project.name}」",
             *self._preview_updates(project_id),
-            CODE_TO_LANGUAGE.get(project.source_language, project.source_language),
-            CODE_TO_LANGUAGE.get(project.target_language, project.target_language),
+            code_to_source_label(project.source_language),
+            code_to_target_label(project.target_language),
             project.whisper_model,
             project.translation_model,
+            project.device or "auto",
+            project.initial_prompt or "",
+            default_subtitle_mode,
         )
 
     def run_transcription(
@@ -193,6 +207,8 @@ class ProductGUI:
         project_id: Optional[str],
         source_language: str,
         whisper_model: str,
+        device: str,
+        initial_prompt: str,
         chunk_minutes: int,
         progress=gr.Progress(),
     ):
@@ -200,8 +216,10 @@ class ProductGUI:
             raise gr.Error("请先创建或打开项目")
         self.store.update_project(
             project_id,
-            source_language=LANGUAGE_OPTIONS.get(source_language, source_language),
+            source_language=parse_language_input(source_language, default="auto"),
             whisper_model=whisper_model,
+            device=device or "auto",
+            initial_prompt=(initial_prompt or "").strip() or None,
         )
         flag = self._flag(project_id, "transcription")
         flag.clear()
@@ -242,9 +260,16 @@ class ProductGUI:
             raise gr.Error("请先创建或打开项目")
         if not self.store.list_segments(project_id):
             raise gr.Error("还没有字幕，请先完成转录")
+        tgt_code = parse_language_input(target_language, default="zh-CN")
+        if tgt_code == "none":
+            return (
+                self._summary(project_id),
+                self._editor_rows(project_id),
+                "当前目标语言设为「不翻译」，可直接前往「⑤ 导出」页导出原文字幕；若需翻译请先在「① 导入」更改目标语言。",
+            )
         self.store.update_project(
             project_id,
-            target_language=LANGUAGE_OPTIONS.get(target_language, target_language),
+            target_language=tgt_code,
             translation_model=translation_model,
         )
         flag = self._flag(project_id, "translation")
@@ -281,17 +306,32 @@ class ProductGUI:
         )
         return str(result), self._summary(project_id), f"导出完成：{result.name}"
 
-    def save_api_keys(self, deepseek_key: str, gemini_key: str, qwen_key: str, claude_key: str, openai_key: str):
+    def save_api_keys(
+        self,
+        deepseek_key: str,
+        gemini_key: str,
+        qwen_key: str,
+        claude_key: str,
+        openai_key: str,
+        custom_url: str = "",
+        custom_model: str = "",
+        custom_key: str = "",
+    ):
         values = {
             "deepseek": deepseek_key,
             "gemini": gemini_key,
             "qwen": qwen_key,
             "claude": claude_key,
             "gpt": openai_key,
+            "custom": custom_key,
         }
         for provider, value in values.items():
             if (value or "").strip():
                 self.settings.set_secret(provider, value)
+        if (custom_url or "").strip():
+            self.settings.set_setting("custom_translation_url", custom_url)
+        if (custom_model or "").strip():
+            self.settings.set_setting("custom_translation_model", custom_model)
         configured = [name for name, ok in self.settings.configured_providers().items() if ok]
         return "API 设置已保存。已配置：" + (", ".join(configured) if configured else "无（仍可使用 Google Translate）")
 
@@ -497,19 +537,28 @@ class ProductGUI:
                         with gr.Column(scale=1):
                             project_name = gr.Textbox(label="项目名称（可选）")
                             source_language = gr.Dropdown(
-                                choices=list(LANGUAGE_OPTIONS.keys()), value="自动检测", label="源语言",
+                                choices=source_language_choices(),
+                                value=code_to_source_label("auto"),
+                                label="源语言",
                                 allow_custom_value=True,
-                                info="也支持任意 Whisper 语言代码直接输入（如 uk、id、vi）",
+                                info="内置 Whisper 全部 100 种语言（支持搜索筛选），也可直接输入语言代码",
                             )
                             target_language = gr.Dropdown(
-                                choices=[name for name in LANGUAGE_OPTIONS if name != "自动检测"], value="中文", label="目标语言",
+                                choices=target_language_choices(),
+                                value=code_to_target_label("zh-CN"),
+                                label="目标语言",
                                 allow_custom_value=True,
-                                info="也支持任意语言代码直接输入（如 uk、id、vi）",
+                                info="支持简/繁中文、100+ 语言及「不翻译」，也可直接输入语言代码",
                             )
                     with gr.Accordion("高级设置", open=False):
                         with gr.Row():
                             whisper_model = gr.Dropdown(choices=["tiny", "base", "small", "medium", "large"], value="base", label="Whisper 模型")
+                            device = gr.Dropdown(choices=DEVICE_CHOICES, value="auto", label="推理设备")
                             translation_model = gr.Dropdown(choices=TRANSLATION_MODELS, value="google", label="翻译服务")
+                        initial_prompt = gr.Textbox(
+                            label="术语提示 / Initial Prompt（可选）",
+                            placeholder="如：OmniTranscribe, Whisper, GPT-4o（提升专有名词与行话识别准确率）",
+                        )
                     create_btn = gr.Button("创建项目", variant="primary", elem_classes=["primary-action"])
 
                 with gr.Tab("② 转录"):
@@ -574,21 +623,38 @@ class ProductGUI:
                         qwen_key = gr.Textbox(label="Qwen API Key", type="password")
                         claude_key = gr.Textbox(label="Claude API Key", type="password")
                     openai_key = gr.Textbox(label="OpenAI API Key", type="password")
+                    gr.Markdown("#### 自定义 OpenAI 兼容接口（选择 Custom 翻译服务时使用）")
+                    with gr.Row():
+                        custom_url = gr.Textbox(
+                            label="Custom Base URL",
+                            value=self.settings.get_setting("custom_translation_url"),
+                            placeholder="https://your-api.com/v1",
+                        )
+                        custom_model = gr.Textbox(
+                            label="Custom Model Name",
+                            value=self.settings.get_setting("custom_translation_model"),
+                            placeholder="如：gpt-4o-mini / qwen2.5-72b",
+                        )
+                        custom_key = gr.Textbox(label="Custom API Key", type="password")
                     save_api_btn = gr.Button("保存 API 设置", variant="primary", elem_classes=["primary-action"])
 
             create_btn.click(
                 self.create_project,
-                [media_file, project_name, source_language, target_language, whisper_model, translation_model],
-                [project_state, recent_projects, project_summary, editor, status, video_preview, audio_preview],
+                [media_file, project_name, source_language, target_language, whisper_model, translation_model, device, initial_prompt],
+                [project_state, recent_projects, project_summary, editor, status, video_preview, audio_preview, subtitle_mode],
             )
             open_btn.click(
                 self.load_project,
                 [recent_projects],
-                [project_state, project_summary, editor, status, video_preview, audio_preview, source_language, target_language, whisper_model, translation_model],
+                [
+                    project_state, project_summary, editor, status, video_preview, audio_preview,
+                    source_language, target_language, whisper_model, translation_model,
+                    device, initial_prompt, subtitle_mode,
+                ],
             )
             transcribe_btn.click(
                 self.run_transcription,
-                [project_state, source_language, whisper_model, chunk_minutes],
+                [project_state, source_language, whisper_model, device, initial_prompt, chunk_minutes],
                 [project_summary, editor, status],
             )
             pause_transcribe_btn.click(lambda project_id: self.pause_task(project_id, "transcription"), [project_state], [status])
@@ -606,7 +672,7 @@ class ProductGUI:
             )
             save_api_btn.click(
                 self.save_api_keys,
-                [deepseek_key, gemini_key, qwen_key, claude_key, openai_key],
+                [deepseek_key, gemini_key, qwen_key, claude_key, openai_key, custom_url, custom_model, custom_key],
                 [status],
             )
             delete_project_btn.click(

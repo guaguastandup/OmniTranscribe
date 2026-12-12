@@ -69,13 +69,22 @@ try:
 except ImportError:
     pass  # python-dotenv not installed, will use system env vars
 
+from .app_settings import AppSettings
 from .translator import UniversalTranslator
 from .converter import SubtitleConverter
 from .final_video_generator import FinalVideoGenerator
-from .batch_processor import BatchProcessor
+from .batch_processor import BatchProcessor, build_bilingual_srt
 from .simple_mp3_embedder import SimpleMP3Embedder
 from .config import get_config
 from .interactive import run_interactive
+from .video_converter import VideoConverter
+
+# Inherit GUI-saved keyring API keys / custom endpoint settings when env vars
+# and .env did not already set them.
+try:
+    AppSettings().apply_to_environment()
+except Exception:
+    pass
 
 # Import cache module
 try:
@@ -135,6 +144,13 @@ def _run_translate_only(args, output_dir, keep_video_files):
                 target_language=args.target_language
             )
             translator.save_translated_srt(translated_content, str(translated_srt_path))
+            if getattr(args, "bilingual", False):
+                bilingual_srt_path = output_dir / f"{base_name}_bilingual.srt"
+                bilingual_srt_path.write_text(
+                    build_bilingual_srt(srt_content, translated_content),
+                    encoding="utf-8",
+                )
+                print(f"Bilingual subtitles: {bilingual_srt_path}")
 
         print("\n" + "=" * 50)
         print("Processing completed successfully!")
@@ -163,29 +179,45 @@ def _run_translate_only(args, output_dir, keep_video_files):
             print("Generating MP4 video with subtitles")
             print("=" * 50)
             try:
-                if not os.path.exists(args.background_image):
-                    print(f"Error: Background image not found: {args.background_image}")
-                    sys.exit(1)
-
                 video_output_path = output_dir / f"{base_name}_video.mp4"
 
-                # Non-SRT lyrics files (e.g. LRC) can be used directly
                 if not args.existing_srt.lower().endswith('.srt'):
                     lyrics_file = args.existing_srt
+                elif getattr(args, "bilingual", False) and args.target_language != 'none':
+                    lyrics_file = str(output_dir / f"{base_name}_bilingual.srt")
                 elif args.target_language != 'none':
-                    lyrics_file = SubtitleConverter().convert_file(str(translated_srt_path), 'lrc')
+                    lyrics_file = str(translated_srt_path)
                 else:
-                    lyrics_file = SubtitleConverter().convert_file(str(original_srt_path), 'lrc')
+                    lyrics_file = str(original_srt_path)
 
                 video_generator = FinalVideoGenerator(custom_font_path=args.font_path)
-                result_path = video_generator.create_video_from_existing_files(
-                    audio_path=current_audio_path,
-                    lyrics_path=lyrics_file,
-                    image_path=args.background_image,
-                    output_path=str(video_output_path),
-                    font_size=args.subtitle_fontsize,
-                    subtitle_position=args.subtitle_position
-                )
+                if (
+                    current_audio_path
+                    and VideoConverter().is_video_file(current_audio_path)
+                    and not args.background_image
+                ):
+                    result_path = video_generator.burn_subtitles_onto_video(
+                        video_path=current_audio_path,
+                        srt_path=lyrics_file,
+                        output_path=str(video_output_path),
+                        font_size=args.subtitle_fontsize,
+                        subtitle_position=args.subtitle_position,
+                    )
+                else:
+                    bg_image = args.background_image or str(
+                        Path(__file__).resolve().parent.parent / "assets" / "default_background.png"
+                    )
+                    if not os.path.exists(bg_image):
+                        print(f"Error: Background image not found: {bg_image}")
+                        sys.exit(1)
+                    result_path = video_generator.create_video_from_existing_files(
+                        audio_path=current_audio_path,
+                        lyrics_path=lyrics_file,
+                        image_path=bg_image,
+                        output_path=str(video_output_path),
+                        font_size=args.subtitle_fontsize,
+                        subtitle_position=args.subtitle_position,
+                    )
                 print("Video generation completed successfully!")
                 print(f"Output video: {result_path}")
             except Exception as e:
@@ -254,6 +286,11 @@ def main():
         "--target-language", "-t",
         default=os.getenv('WHISPER_TARGET_LANGUAGE', config.get('translation.target_language', 'zh')),
         help="Target language for translation (env: WHISPER_TARGET_LANGUAGE; default: zh). Use 'none' to skip translation"
+    )
+    parser.add_argument(
+        "--bilingual",
+        action="store_true",
+        help="Also generate a bilingual SRT (source + translation) and use it for subtitle conversion/video/MP3 exports"
     )
     parser.add_argument(
         "--initial-prompt",
@@ -578,11 +615,7 @@ def main():
     keep_video_files = args.keep_video_files and not args.delete_video_files
 
     # Validate video generation arguments
-    if args.generate_video and not args.background_image:
-        print("Error: --background-image is required when using --generate-video")
-        sys.exit(1)
-
-    if args.generate_video and args.batch and not os.path.exists(args.background_image):
+    if args.generate_video and args.background_image and not os.path.exists(args.background_image):
         print(f"Error: Background image not found: {args.background_image}")
         sys.exit(1)
 
@@ -660,6 +693,8 @@ def main():
                 language=args.language,
                 target_language=args.target_language,
                 deepseek_model=args.translation_model,
+                translation_api_key=args.translation_api_key,
+                translation_url=args.translation_url,
                 chunk_size=args.chunk_size,
                 prompt_file=args.prompt_file,
                 max_workers=args.max_workers,
@@ -667,7 +702,15 @@ def main():
                 background_image=args.background_image,
                 subtitle_position=args.subtitle_position,
                 subtitle_fontsize=args.subtitle_fontsize,
-                font_path=args.font_path
+                font_path=args.font_path,
+                embed_mp3_metadata=args.embed_mp3_metadata,
+                cover_image=args.cover_image,
+                track_title=args.track_title,
+                artist_name=args.artist_name,
+                album_name=args.album_name,
+                use_cache=not args.no_cache,
+                initial_prompt=args.initial_prompt,
+                bilingual=args.bilingual,
             )
 
             # Progress callback
@@ -758,6 +801,7 @@ def main():
         album_name=args.album_name,
         use_cache=not args.no_cache,
         initial_prompt=args.initial_prompt,
+        bilingual=args.bilingual,
     )
 
     result = processor.process_single_file(
@@ -778,6 +822,8 @@ def main():
     print(f"Original subtitles: {result['original_srt']}")
     if args.target_language != 'none':
         print(f"Translated subtitles ({args.target_language}): {result['translated_srt']}")
+    if result.get('bilingual_srt'):
+        print(f"Bilingual subtitles: {result['bilingual_srt']}")
     if result.get('video_file'):
         print(f"Output video: {result['video_file']}")
     if result.get('mp3_file'):

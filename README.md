@@ -123,24 +123,26 @@ python run.py --help
 
 ## 使用方法
 
-### 图形界面模式（GUI）⭐ 推荐
+### 图形界面模式（GUI / 桌面端）⭐ 推荐
 
 ```bash
-# 启动图形界面
+# 在浏览器中启动五步断点续传工作台
 python run.py --gui
+
+# 在原生桌面窗口中启动（需安装 requirements-desktop.txt）
+python run.py --desktop
 
 # 创建公共链接（可远程访问）
 python run.py --gui --share
 ```
 
-GUI 界面提供：
-- 📁 拖拽上传音频/视频文件
-- 🌍 可视化语言选择（支持 99+ 种语言）
-- ⚙️ 模型和设备设置
-- 📤 输出格式选择（SRT / VTT 字幕 / MP4 视频 / MP3 音频）
-- 🖼️ 背景图片和封面上传
-- 🎵 作者信息编辑（标题、艺术家、专辑）
-- 📊 实时处理进度显示
+项目式 GUI 提供完整的五步工作流（`① 导入 → ② 转录 → ③ 校对 → ④ 翻译 → ⑤ 导出`，每步自动保存至本地 SQLite 项目库，随时可暂停与续传）：
+- 📁 拖拽导入音频/视频并自动管理项目副本
+- 🌍 完整内置 Whisper 100 种语言检索下拉（支持简/繁中文、「不翻译」及自由输入代码）
+- ⚙️ Whisper 模型、推理设备（`auto`/`cpu`/`cuda`/`mps`）与术语提示（`initial_prompt`）配置
+- ✏️ 内置字幕工作台校对（修改原文自动标记旧译文需重译，保护人工校对译文）
+- 🔑 系统钥匙串保存 API Key（含自定义 OpenAI 兼容端点），且与 CLI 自动互通
+- 📤 导出双语/原文/译文 `SRT` / `VTT` 字幕、原视频烧录或默认背景 `MP4` 视频、带封面与歌词的 `MP3` 音频
 
 ### 交互模式（命令行）
 
@@ -239,13 +241,19 @@ python run.py audio.mp3 --convert-to lrc
 python run.py --convert-only input.srt --convert-to vtt
 ```
 
-#### 视频生成
+#### 视频生成与双语字幕
 
 ```bash
-# 生成带字幕的 MP4 视频
-python run.py audio.mp3 --generate-video --background-image image.jpg
+# 输出双语 SRT（原文 + 译文），并自动用于后续字幕转换/视频/MP3 导出
+python run.py audio.mp3 --language en --target-language zh --bilingual
 
-# 指定字幕位置
+# 音频生成带字幕 MP4（未传 --background-image 时自动使用内置默认背景图）
+python run.py audio.mp3 --bilingual --generate-video
+
+# 视频直接保留原画面烧录字幕（不传 --background-image 即可）
+python run.py video.mp4 --bilingual --generate-video
+
+# 使用自定义背景图并指定字幕位置
 python run.py audio.mp3 --generate-video --background-image image.jpg --subtitle-position top
 ```
 
@@ -357,18 +365,24 @@ OmniTranscribe/
 │   └── generate_default_bg.py  # 背景生成脚本
 └── omnitranscribe/           # 源代码包（pip install . 可安装）
     ├── __init__.py
-    ├── main.py                # 主入口（omnitranscribe 命令）
+    ├── main.py                # CLI 主入口（omnitranscribe 命令）
+    ├── product_gui.py         # 五步断点续传项目式 GUI（omnitranscribe-gui 命令）
+    ├── resumable_pipeline.py  # 分块断点续传管线
+    ├── project_store.py       # SQLite 项目状态库
+    ├── app_settings.py        # 系统钥匙串凭据与端点配置（CLI/GUI 共享）
+    ├── languages.py           # 100+ 语言注册表与跨后端语言码映射
+    ├── fonts.py               # 字幕字体按需下载校验与系统字体降级
     ├── transcribe.py          # 音频转录
     ├── translator.py          # AI 翻译（含 Google Translate）
     ├── converter.py           # 字幕转换
+    ├── subtitle_utils.py      # SRT 解析与渲染工具
     ├── video_converter.py     # 视频转音频
-    ├── final_video_generator.py   # 视频生成
-    ├── simple_mp3_embedder.py     # MP3 元数据
-    ├── batch_processor.py     # 批量处理
-    ├── cache.py               # 缓存管理
-    ├── interactive.py         # 交互界面
-    ├── config.py              # 配置管理
-    └── gui.py                 # Web 图形界面
+    ├── final_video_generator.py   # 单遍视频合成与原视频字幕烧录
+    ├── simple_mp3_embedder.py     # MP3 元数据嵌入
+    ├── batch_processor.py     # CLI 单文件与批量编排
+    ├── cache.py               # CLI 整文件转录缓存
+    ├── interactive.py         # 命令行交互向导
+    └── config.py              # CLI 配置管理
 ```
 
 ## 常见问题
@@ -404,7 +418,7 @@ RuntimeError: CUDA out of memory
 - [OpenAI Whisper](https://github.com/openai/whisper) - 多语言语音识别
 - [FFmpeg](https://ffmpeg.org/) - 媒体处理
 - 所有翻译服务提供商（DeepSeek、Google、阿里、Anthropic、OpenAI）
-- [寒蝉字体系列](https://github.com/Warren2060)（ChillDuanSans / ChillHuoFangSong，[OFL 1.1](./FONTS.md)）- 内置字幕字体
+- [寒蝉端黑体 ChillDuanSans](https://github.com/Warren2060/ChillDuanSans)（[OFL 1.1](./FONTS.md)）- 默认字幕字体（按需下载缓存，桌面安装包预置）
 
 ---
 

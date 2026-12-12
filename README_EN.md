@@ -119,24 +119,26 @@ python run.py --help
 
 ## Quick Start
 
-### GUI Mode (Recommended) ⭐
+### GUI / Desktop Mode (Recommended) ⭐
 
 ```bash
-# Launch the graphical user interface
+# Launch the 5-step resumable project workspace in your browser
 python run.py --gui
+
+# Launch inside a native desktop window (requires requirements-desktop.txt)
+python run.py --desktop
 
 # Create a public link (accessible remotely)
 python run.py --gui --share
 ```
 
-The GUI interface provides:
-- 📁 Drag & drop audio/video file upload
-- 🌍 Visual language selection (99+ languages supported)
-- ⚙️ Model and device settings
-- 📤 Output format selection (SRT / VTT subtitles / MP4 video / MP3 audio)
-- 🖼️ Background image and cover upload
-- 🎵 Author information editing (title, artist, album)
-- 📊 Real-time processing progress display
+The project GUI guides you through `Import → Transcribe → Proofread → Translate → Export` with automatic SQLite checkpointing so long jobs can pause and resume at any time:
+- 📁 Drag & drop audio/video import with managed project storage
+- 🌍 Searchable dropdown with all 100 OpenAI Whisper languages, Simplified/Traditional Chinese (`zh-CN`/`zh-TW`), "None" (skip translation), and custom code input
+- ⚙️ Whisper model, compute device (`auto`/`cpu`/`cuda`/`mps`), and terminology hint (`initial_prompt`) settings
+- ✏️ In-app subtitle proofreading table (editing source text marks stale AI translations while protecting manual edits)
+- 🔑 OS keyring API key storage (including Custom OpenAI-compatible endpoints), automatically shared with the CLI
+- 📤 Export bilingual/source/translated `SRT` & `VTT`, original-video burned or default-background `MP4`, and tagged `MP3` audio
 
 ### Interactive Mode (Command Line)
 
@@ -242,13 +244,19 @@ python run.py --convert-only input.srt --convert-to vtt
 python run.py audio.mp3 --initial-prompt "OmniTranscribe, Whisper, GPT-4o"
 ```
 
-### Video Generation
+### Video Generation & Bilingual Subtitles
 
 ```bash
-# Generate MP4 with subtitles
-python run.py audio.mp3 --generate-video --background-image image.jpg
+# Export bilingual SRT (source + translation) and feed it into video/conversion/MP3
+python run.py audio.mp3 --language en --target-language zh --bilingual
 
-# Specify subtitle position
+# Generate MP4 from audio (uses built-in default background when --background-image is omitted)
+python run.py audio.mp3 --bilingual --generate-video
+
+# Burn subtitles directly onto an input video's original frames
+python run.py video.mp4 --bilingual --generate-video
+
+# Use a custom background image and subtitle position
 python run.py audio.mp3 --generate-video --background-image image.jpg --subtitle-position top
 ```
 
@@ -353,18 +361,24 @@ OmniTranscribe/
 │   └── generate_default_bg.py  # Background generator
 └── omnitranscribe/           # Source package (pip install .)
     ├── __init__.py
-    ├── main.py                # Main entry point
+    ├── main.py                # CLI entry point (omnitranscribe)
+    ├── product_gui.py         # 5-step resumable project GUI (omnitranscribe-gui)
+    ├── resumable_pipeline.py  # Chunked resumable pipeline
+    ├── project_store.py       # SQLite project store
+    ├── app_settings.py        # OS keyring credentials & custom endpoint settings
+    ├── languages.py           # 100+ language registry & cross-backend normalization
+    ├── fonts.py               # On-demand font download/verification & system fallback
     ├── transcribe.py          # Audio transcription
     ├── translator.py          # AI translation (with Google Translate)
     ├── converter.py           # Subtitle converter
+    ├── subtitle_utils.py      # SRT parsing & rendering helpers
     ├── video_converter.py     # Video to audio
-    ├── final_video_generator.py   # Video generator
-    ├── simple_mp3_embedder.py     # MP3 metadata
-    ├── batch_processor.py     # Batch processing
-    ├── cache.py               # Cache management
+    ├── final_video_generator.py   # Single-pass video generation & video burn-in
+    ├── simple_mp3_embedder.py     # MP3 metadata embedding
+    ├── batch_processor.py     # CLI single-file and batch orchestration
+    ├── cache.py               # CLI transcription cache
     ├── interactive.py         # Interactive CLI
-    ├── config.py              # Configuration
-    └── gui.py                 # Web GUI interface
+    └── config.py              # CLI configuration
 ```
 
 ## Troubleshooting
@@ -400,7 +414,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 - [OpenAI Whisper](https://github.com/openai/whisper) for multilingual speech recognition
 - [FFmpeg](https://ffmpeg.org/) for media processing
 - All translation service providers (DeepSeek, Google, Alibaba, Anthropic, OpenAI)
-- [ChillType fonts](https://github.com/Warren2060) (ChillDuanSans / ChillHuoFangSong, [OFL 1.1](./FONTS.md)) for the bundled subtitle fonts
+- [ChillDuanSans](https://github.com/Warren2060/ChillDuanSans) ([OFL 1.1](./FONTS.md)) for the default subtitle font (downloaded on demand and pre-bundled in desktop releases)
 
 ---
 

@@ -25,7 +25,7 @@ for source, destination in (
     (ROOT / "assets", "assets"),
     (ROOT / "prompt.md", "."),
     (ROOT / "ChillDuanSansVF.ttf", "."),
-    (ROOT / "ChillHuoFangSong_Regular.otf", "."),
+    (ROOT / "OFL-1.1.txt", "."),
 ):
     if source.exists():
         datas.append((str(source), destination))

@@ -219,9 +219,9 @@ class SimpleMP3Embedder:
 
             # Skip SRT/VTT timestamp lines and metadata
             if (re.match(r'^\d+$', line) or  # SRT index
-                re.match(r'^\d{2}:\d{2}:\d{2}[,\.\]\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}[,\.\]\d{3}', line) or  # Timestamps
+                re.match(r'^\d{2}:\d{2}:\d{2}[,.]\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}[,.]\d{3}', line) or  # Timestamps
                 line.startswith('WEBVTT') or  # VTT header
-                re.match(r'^\d{2}:\d{2}:\d{2}[,\.\]\d{3}$', line)):  # Standalone timestamps
+                re.match(r'^\d{2}:\d{2}:\d{2}[,.]\d{3}$', line)):  # Standalone timestamps
                 continue
 
             # This is likely a lyrics line

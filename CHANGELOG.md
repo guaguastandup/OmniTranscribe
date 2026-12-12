@@ -5,6 +5,50 @@ All notable changes to OmniTranscribe will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-13
+
+### Added
+- **Unified 100+ language registry (`omnitranscribe/languages.py`)**: GUI dropdowns
+  now list all 100 official OpenAI Whisper languages (bilingual searchable labels
+  with top-pinned frequent languages), Simplified/Traditional Chinese (`zh-CN` /
+  `zh-TW`), and an explicit "None / 不翻译" target option that automatically sets
+  the export tab to source-only subtitles.
+- **Cross-pipeline capability alignment**:
+  - GUI (`product_gui.py` / `resumable_pipeline.py` / `project_store.py`): added
+    device selection (`auto`/`cpu`/`cuda`/`mps`), terminology hints
+    (`initial_prompt`), and Custom OpenAI-compatible translation endpoint settings
+    (URL, model name, API key).
+  - CLI (`main.py` / `batch_processor.py`): added `--bilingual` to export
+    bilingual SRT subtitles (and feed them into format conversion, video
+    generation, and MP3 metadata embedding); CLI now inherits GUI-saved keyring
+    API keys via `AppSettings` when `.env`/environment variables are unset.
+  - Video generation: CLI `--generate-video` now burns subtitles directly onto
+    the original video frames when given a video without `--background-image`,
+    and falls back to `assets/default_background.png` for audio inputs; both
+    pipelines share `FinalVideoGenerator.burn_subtitles_onto_video()` for
+    consistent font lookup and `libass` checks.
+- **On-demand font delivery (`omnitranscribe/fonts.py`, `scripts/fetch_bundled_font.py`)**:
+  fetches only `ChillDuanSansVF.ttf` (~10.6 MB via HTTP Range from the upstream
+  v1.30 release), verifies SHA-256, caches it in the user data directory, and
+  falls back gracefully to system CJK fonts offline; desktop release CI pre-bundles
+  the verified font into macOS DMG and Windows installers.
+
+### Fixed
+- **Google Translate default Chinese (`zh`) bug**: `deep-translator` rejects bare
+  `"zh"` (requiring `"zh-CN"` / `"zh-TW"`), which previously failed per line and
+  silently returned untranslated source text. `normalize_google_target()` now
+  normalizes `zh` → `zh-CN`, `yue` → `zh-TW`, `he` → `iw`, `jv` → `jw`, etc., and
+  invalid target codes fail fast with a clear error.
+- Audio-to-MP4 exports in both CLI and GUI now pass SRT directly to FFmpeg
+  instead of round-tripping through LRC (preserving multi-line bilingual
+  subtitles) and honor the configured `font_size`.
+- Fixed a regex syntax typo in `simple_mp3_embedder.py` (`[,\.\]` → `[,.]`) that
+  previously caused SRT/VTT lyric extraction into MP3 ID3 tags to fail.
+
+### Removed
+- Removed the 35 MB bundled font binaries (`ChillDuanSansVF.ttf` and unused
+  `ChillHuoFangSong_Regular.otf`) from Git tracking (`git rm`).
+
 ## [2.1.0] - 2026-11-13
 
 ### Added

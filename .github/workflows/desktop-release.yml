@@ -68,6 +68,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path bin | Out-Null
           Copy-Item (Get-Command ffmpeg).Source bin\ffmpeg.exe
           Copy-Item (Get-Command ffprobe).Source bin\ffprobe.exe
+      - name: Fetch bundled subtitle font
+        run: python scripts/fetch_bundled_font.py
       - name: Build desktop application
         run: pyinstaller --clean --noconfirm packaging/OmniTranscribe.spec
       - name: Build Windows installer
@@ -112,6 +114,8 @@ jobs:
           cp "$(command -v ffmpeg)" bin/ffmpeg
           cp "$(command -v ffprobe)" bin/ffprobe
           chmod +x bin/ffmpeg bin/ffprobe
+      - name: Fetch bundled subtitle font
+        run: python scripts/fetch_bundled_font.py
       - name: Build desktop application
         run: pyinstaller --clean --noconfirm packaging/OmniTranscribe.spec
       - name: Build DMG

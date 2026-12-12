@@ -4,6 +4,12 @@ import re
 from pathlib import Path
 from typing import Optional, List, Dict
 
+from .languages import (
+    LANGUAGE_NAMES as LANGUAGE_NAMES,
+    language_prompt_name,
+    normalize_google_target,
+)
+
 try:
     from dotenv import load_dotenv
 except ImportError:  # optional dependency; fall back to system env vars
@@ -34,30 +40,6 @@ def _default_concurrency() -> int:
 
 
 DEFAULT_CONCURRENCY = _default_concurrency()
-
-
-# Language code to name mapping
-LANGUAGE_NAMES = {
-    "zh": "中文",
-    "en": "英文",
-    "ja": "日文",
-    "ko": "韩文",
-    "es": "西班牙语",
-    "fr": "法语",
-    "de": "德语",
-    "ru": "俄语",
-    "ar": "阿拉伯语",
-    "hi": "印地语",
-    "pt": "葡萄牙语",
-    "it": "意大利语",
-    "nl": "荷兰语",
-    "pl": "波兰语",
-    "tr": "土耳其语",
-    "vi": "越南语",
-    "th": "泰语",
-    "sv": "瑞典语",
-    "auto": "自动检测"
-}
 
 
 def get_project_root() -> Path:
@@ -191,7 +173,11 @@ class UniversalTranslator:
 
             self.api_key = api_key or os.getenv('TRANSLATION_API_KEY')
             configured_url = base_url or os.getenv('TRANSLATION_URL')
-            self.actual_model_name = model  # Use the provided model name directly
+            self.actual_model_name = (
+                os.getenv('CUSTOM_TRANSLATION_MODEL') or model
+                if model == "custom"
+                else model
+            )
             import openai  # deferred so pure helpers stay importable without the SDK
             self.client = openai.OpenAI(api_key=self.api_key, base_url=configured_url, timeout=DEFAULT_TIMEOUT)
         elif self.service == "google":
@@ -339,12 +325,23 @@ class UniversalTranslator:
 
         Args:
             srt_content: Original SRT content
-            target_language: Target language code (zh, en, ja, etc.)
+            target_language: Target language code (zh, zh-CN, zh-TW, en, ja, etc.)
 
         Returns:
             Translated SRT content
         """
-        print("Using Google Translate (free service via deep-translator)...")
+        google_target = normalize_google_target(target_language)
+        print(f"Using Google Translate (free service via deep-translator, target={google_target})...")
+
+        # Validate the target language up front so unsupported codes fail fast
+        # instead of being silently swallowed per line.
+        try:
+            google_client = GoogleTranslator(source='auto', target=google_target)
+        except Exception as e:
+            raise ValueError(
+                f"Google Translate does not support target language '{target_language}' "
+                f"(normalized to '{google_target}'): {e}"
+            ) from e
 
         # Parse SRT content
         subtitle_blocks = self._parse_srt_content(srt_content)
@@ -365,9 +362,8 @@ class UniversalTranslator:
                 for line in text_lines:
                     if line.strip():  # Only translate non-empty lines
                         try:
-                            # Use deep-translator's GoogleTranslator
-                            translated = GoogleTranslator(source='auto', target=target_language).translate(line)
-                            translated_text_lines.append(translated)
+                            translated = google_client.translate(line)
+                            translated_text_lines.append(translated or line)
                         except Exception as e:
                             print(f"Warning: Failed to translate line {i}: {e}")
                             translated_text_lines.append(line)  # Keep original on error
@@ -445,7 +441,7 @@ class UniversalTranslator:
             Translated chunk content
         """
         # Get target language name for the prompt
-        target_lang_name = LANGUAGE_NAMES.get(target_language, target_language)
+        target_lang_name = language_prompt_name(target_language)
 
         # Enhanced user message with context about chunking
         user_message = f"""请翻译以下SRT字幕文件内容到{target_lang_name}。这是一个长字幕文件的第{start_index + 1}部分，请严格遵守以下所有规则：

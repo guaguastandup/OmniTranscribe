@@ -17,7 +17,7 @@ except ImportError:  # pragma: no cover
     user_data_dir = None
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def _now() -> str:
@@ -54,6 +54,8 @@ class Project:
     working_audio_path: Optional[str]
     created_at: str
     updated_at: str
+    device: str = "auto"
+    initial_prompt: Optional[str] = None
 
 
 class ProjectStore:
@@ -97,6 +99,8 @@ class ProjectStore:
                     target_language TEXT NOT NULL DEFAULT 'zh',
                     whisper_model TEXT NOT NULL DEFAULT 'base',
                     translation_model TEXT NOT NULL DEFAULT 'google',
+                    device TEXT NOT NULL DEFAULT 'auto',
+                    initial_prompt TEXT,
                     stage TEXT NOT NULL DEFAULT 'imported',
                     duration_seconds REAL,
                     working_audio_path TEXT,
@@ -160,6 +164,10 @@ class ProjectStore:
                 db.execute(
                     "UPDATE projects SET original_source_path=source_path WHERE original_source_path IS NULL"
                 )
+            if "device" not in columns:
+                db.execute("ALTER TABLE projects ADD COLUMN device TEXT NOT NULL DEFAULT 'auto'")
+            if "initial_prompt" not in columns:
+                db.execute("ALTER TABLE projects ADD COLUMN initial_prompt TEXT")
             db.execute(
                 "INSERT OR REPLACE INTO schema_meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
@@ -174,9 +182,11 @@ class ProjectStore:
         *,
         name: Optional[str] = None,
         source_language: str = "auto",
-        target_language: str = "zh",
+        target_language: str = "zh-CN",
         whisper_model: str = "base",
         translation_model: str = "google",
+        device: str = "auto",
+        initial_prompt: Optional[str] = None,
     ) -> Project:
         source = Path(source_path).expanduser().resolve()
         if not source.exists():
@@ -207,6 +217,8 @@ class ProjectStore:
             "target_language": target_language,
             "whisper_model": whisper_model,
             "translation_model": translation_model,
+            "device": (device or "auto").strip() or "auto",
+            "initial_prompt": (initial_prompt or "").strip() or None,
             "stage": "imported",
             "duration_seconds": None,
             "working_audio_path": None,
@@ -219,11 +231,13 @@ class ProjectStore:
                 INSERT INTO projects(
                     id, name, source_path, original_source_path, source_hash,
                     source_language, target_language, whisper_model, translation_model,
-                    stage, duration_seconds, working_audio_path, created_at, updated_at
+                    device, initial_prompt, stage, duration_seconds, working_audio_path,
+                    created_at, updated_at
                 ) VALUES(
                     :id, :name, :source_path, :original_source_path, :source_hash,
                     :source_language, :target_language, :whisper_model, :translation_model,
-                    :stage, :duration_seconds, :working_audio_path, :created_at, :updated_at
+                    :device, :initial_prompt, :stage, :duration_seconds, :working_audio_path,
+                    :created_at, :updated_at
                 )
                 """,
                 record,
@@ -247,7 +261,8 @@ class ProjectStore:
     def update_project(self, project_id: str, **fields: Any) -> Project:
         allowed = {
             "name", "source_language", "target_language", "whisper_model",
-            "translation_model", "stage", "duration_seconds", "working_audio_path",
+            "translation_model", "device", "initial_prompt",
+            "stage", "duration_seconds", "working_audio_path",
         }
         updates = {key: value for key, value in fields.items() if key in allowed}
         if not updates:

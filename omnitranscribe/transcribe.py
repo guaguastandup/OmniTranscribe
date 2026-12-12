@@ -4,6 +4,8 @@ import threading
 import torch
 from typing import Any, Dict, List, Optional, Callable, Tuple
 
+from .languages import normalize_whisper_language
+
 # Import cache module
 try:
     from .cache import get_cache
@@ -92,8 +94,8 @@ class AudioTranscriber:
             raise FileNotFoundError(f"Audio file not found: {audio_path}")
 
         # Whisper auto-detects the language only when language is None;
-        # it raises "Unsupported language" for "auto".
-        whisper_language = None if language in ("auto", "") else language
+        # normalize regional tags (e.g. zh-CN -> zh) and "auto" -> None.
+        whisper_language = normalize_whisper_language(language)
 
         print(f"Transcribing audio file: {audio_path}")
         if whisper_language is None:

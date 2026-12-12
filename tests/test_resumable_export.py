@@ -105,6 +105,19 @@ class ResumablePipelineTests(unittest.TestCase):
             self.pipeline.export_media(self.project.id, subtitle_mode="bilingual",
                                        output_kind="vtt")
 
+    def test_project_persists_device_and_initial_prompt(self):
+        project = self.store.create_project(
+            self.media,
+            device="cpu",
+            initial_prompt="OmniTranscribe, Whisper",
+            target_language="none",
+        )
+        reloaded = self.store.get_project(project.id)
+        self.assertEqual(reloaded.device, "cpu")
+        self.assertEqual(reloaded.initial_prompt, "OmniTranscribe, Whisper")
+        with self.assertRaises(RuntimeError):
+            self.pipeline.translate(project.id)
+
 
 if __name__ == "__main__":
     unittest.main()

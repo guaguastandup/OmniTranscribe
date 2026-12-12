@@ -18,6 +18,31 @@ from .converter import SubtitleConverter
 from .video_converter import VideoConverter
 from .final_video_generator import FinalVideoGenerator
 from .simple_mp3_embedder import SimpleMP3Embedder
+from .subtitle_utils import SubtitleRow, parse_srt, render_srt
+
+
+def build_bilingual_srt(original_srt: str, translated_srt: str) -> str:
+    """Combine original and translated SRT strings into a bilingual SRT."""
+    src_rows = parse_srt(original_srt)
+    tgt_rows = parse_srt(translated_srt)
+    combined = []
+    for idx, src in enumerate(src_rows):
+        tgt_text = tgt_rows[idx].text.strip() if idx < len(tgt_rows) else ""
+        src_text = src.text.strip()
+        text = f"{src_text}\n{tgt_text}" if tgt_text and tgt_text != src_text else src_text
+        combined.append(
+            SubtitleRow(
+                sequence=idx + 1,
+                start_ms=src.start_ms,
+                end_ms=src.end_ms,
+                text=text,
+            )
+        )
+    return render_srt(combined)
+
+
+def _default_background_image() -> Path:
+    return Path(__file__).resolve().parent.parent / "assets" / "default_background.png"
 
 
 class BatchProcessor:
@@ -49,7 +74,8 @@ class BatchProcessor:
                  artist_name: Optional[str] = None,
                  album_name: Optional[str] = None,
                  use_cache: bool = True,
-                 initial_prompt: Optional[str] = None):
+                 initial_prompt: Optional[str] = None,
+                 bilingual: bool = False):
         """
         Initialize the batch processor.
 
@@ -109,6 +135,7 @@ class BatchProcessor:
         self.artist_name = artist_name
         self.album_name = album_name
         self.initial_prompt = initial_prompt
+        self.bilingual = bilingual
 
     def _get_translator(self) -> UniversalTranslator:
         """Build the translation client on first use."""
@@ -242,6 +269,7 @@ class BatchProcessor:
             self.transcriber.save_srt(srt_content, str(original_srt_path))
 
             # Step 3: Translate subtitles (unless translation is disabled)
+            bilingual_srt_path = file_output_dir / f"{base_name}_bilingual.srt"
             if skip_translation:
                 print(f"[{file_path.name}] Skipping translation (--target-language none)")
             else:
@@ -253,6 +281,19 @@ class BatchProcessor:
                     target_language=self.target_language
                 )
                 self._get_translator().save_translated_srt(translated_content, str(translated_srt_path))
+                if self.bilingual:
+                    bilingual_content = build_bilingual_srt(srt_content, translated_content)
+                    bilingual_srt_path.write_text(bilingual_content, encoding="utf-8")
+                    result['bilingual_srt'] = str(bilingual_srt_path)
+                    print(f"Saved bilingual subtitles to: {bilingual_srt_path}")
+
+            # Pick preferred subtitle artifact for downstream conversion/video/MP3
+            if self.bilingual and not skip_translation:
+                preferred_srt_path = bilingual_srt_path
+            elif not skip_translation:
+                preferred_srt_path = translated_srt_path
+            else:
+                preferred_srt_path = original_srt_path
 
             # Step 4: Convert subtitle format if requested
             if convert_to and convert_to != 'srt':
@@ -271,30 +312,40 @@ class BatchProcessor:
                     )
                     result[f'translated_{convert_to}'] = converted_translated
 
+                if self.bilingual and not skip_translation:
+                    converted_bilingual = self.converter.convert_file(
+                        str(bilingual_srt_path), convert_to
+                    )
+                    result[f'bilingual_{convert_to}'] = converted_bilingual
+
             # Step 5: Generate video if requested
             if self.generate_video:
-                if not self.background_image:
-                    raise ValueError("Background image is required for video generation")
-
                 print(f"[{file_path.name}] Generating MP4 video...")
-
-                # Convert subtitles to LRC for video (fall back to original when translation is skipped)
-                lyrics_source = translated_srt_path if not skip_translation else original_srt_path
-                lyrics_file = self.converter.convert_file(str(lyrics_source), 'lrc')
-
-                # Generate output path for video
                 video_output_path = file_output_dir / f"{base_name}_video.mp4"
-
-                # Create video with subtitles
                 video_generator = FinalVideoGenerator(custom_font_path=self.font_path)
-                result_video_path = video_generator.create_video_from_existing_files(
-                    audio_path=current_audio_path,
-                    lyrics_path=lyrics_file,
-                    image_path=self.background_image,
-                    output_path=str(video_output_path),
-                    font_size=self.subtitle_fontsize,
-                    subtitle_position=self.subtitle_position
-                )
+
+                is_video_input = self.video_converter.is_video_file(str(file_path))
+                if is_video_input and not self.background_image and file_path.exists():
+                    # Preserve the original video frames when burning subtitles onto a video input
+                    result_video_path = video_generator.burn_subtitles_onto_video(
+                        video_path=str(file_path),
+                        srt_path=str(preferred_srt_path),
+                        output_path=str(video_output_path),
+                        font_size=self.subtitle_fontsize,
+                        subtitle_position=self.subtitle_position,
+                    )
+                else:
+                    bg_image = self.background_image or str(_default_background_image())
+                    if not os.path.exists(bg_image):
+                        raise FileNotFoundError(f"Background image not found: {bg_image}")
+                    result_video_path = video_generator.create_video_from_existing_files(
+                        audio_path=current_audio_path,
+                        lyrics_path=str(preferred_srt_path),
+                        image_path=bg_image,
+                        output_path=str(video_output_path),
+                        font_size=self.subtitle_fontsize,
+                        subtitle_position=self.subtitle_position,
+                    )
 
                 result['video_file'] = result_video_path
 
@@ -305,15 +356,12 @@ class BatchProcessor:
 
                 print(f"[{file_path.name}] Embedding lyrics and cover art into MP3...")
 
-                # Use the translated subtitles as lyrics, falling back to the
-                # original ones when translation is skipped
-                lyrics_source = translated_srt_path if not skip_translation else original_srt_path
                 mp3_output_path = file_output_dir / f"{base_name}_with_metadata.mp3"
 
                 embedder = SimpleMP3Embedder()
                 mp3_result_path = embedder.embed_metadata(
                     audio_path=current_audio_path,
-                    lyrics_path=str(lyrics_source),
+                    lyrics_path=str(preferred_srt_path),
                     cover_path=self.cover_image,
                     title=self.track_title,
                     artist=self.artist_name,

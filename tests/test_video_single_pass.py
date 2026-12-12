@@ -45,7 +45,7 @@ class SinglePassCommandTests(unittest.TestCase):
                 return SimpleNamespace(returncode=0, stdout="Filter subtitles\n", stderr="")
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-        generator = fvg.FinalVideoGenerator()
+        generator = fvg.FinalVideoGenerator(allow_download=False)
         with mock.patch.object(fvg.subprocess, "run", side_effect=fake_run):
             generator.create_video_with_subtitles(
                 self.audio, self.srt, self.image,
@@ -81,6 +81,33 @@ class SinglePassCommandTests(unittest.TestCase):
         vf = encode_cmd[encode_cmd.index("-vf") + 1]
         self.assertIn("Fontsize=64", vf)
         self.assertIn("Alignment=8", vf)
+
+    def test_burn_subtitles_onto_video_uses_shared_filter_and_font_env(self):
+        video = Path(self.tmp.name) / "clip.mp4"
+        video.write_bytes(b"fake-mp4")
+        fake_font = Path(self.tmp.name) / "FakeSans.ttf"
+        fake_font.write_bytes(b"fake-font")
+        captured = []
+
+        def fake_run(cmd, **kwargs):
+            captured.append((cmd, kwargs.get("env")))
+            if "-h" in cmd:
+                return SimpleNamespace(returncode=0, stdout="Filter subtitles\n", stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        generator = fvg.FinalVideoGenerator(custom_font_path=str(fake_font), allow_download=False)
+        with mock.patch.object(fvg.subprocess, "run", side_effect=fake_run):
+            generator.burn_subtitles_onto_video(
+                str(video), self.srt, str(Path(self.tmp.name) / "burned.mp4"),
+                font_size=30, subtitle_position="bottom",
+            )
+        encode_calls = [(c, e) for c, e in captured if "-vf" in c]
+        self.assertEqual(len(encode_calls), 1)
+        cmd, env = encode_calls[0]
+        vf = cmd[cmd.index("-vf") + 1]
+        self.assertIn("FontName=FakeSans", vf)
+        self.assertIn("Fontsize=30", vf)
+        self.assertEqual(env.get("ASS_FONTPATH"), str(fake_font.parent))
 
 
 if __name__ == "__main__":
